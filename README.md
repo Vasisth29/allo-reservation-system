@@ -1,36 +1,65 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Allo Reservation System
 
-## Getting Started
+A full-stack Next.js application implementing a concurrency-safe inventory reservation system. 
 
-First, run the development server:
+## 🚀 Setup Steps
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+1. **Install dependencies**
+   ```bash
+   npm install
+   ```
+
+2. **Environment Variables**
+   Create a `.env` file in the root directory:
+   ```env
+   DATABASE_URL="your-neon-postgres-url"
+   UPSTASH_REDIS_REST_URL="your-upstash-redis-url"
+   UPSTASH_REDIS_REST_TOKEN="your-upstash-redis-token"
+   ```
+
+3. **Database Setup**
+   Push the schema to your database and run the seed script:
+   ```bash
+   npx prisma db push
+   npx prisma db seed
+   ```
+   *(Note: Add `"prisma": { "seed": "ts-node --compiler-options {\\"module\\":\\"CommonJS\\"} prisma/seed.ts" }` to your `package.json` to enable seeding).*
+
+4. **Run the dev server**
+   ```bash
+   npm run dev
+   ```
+
+## ⏱️ Production Expiry Mechanism
+
+Expired reservations are automatically released using **Vercel Cron**. 
+
+The endpoint `/api/cron/release-expired` handles finding all `PENDING` reservations where `expiresAt < now()` and releases them by decrementing the `reservedUnits` in the database.
+
+To configure this in Vercel, a `vercel.json` would be added to the root:
+```json
+{
+  "crons": [
+    {
+      "path": "/api/cron/release-expired",
+      "schedule": "* * * * *"
+    }
+  ]
+}
 ```
+This runs every minute to ensure timely release of abandoned reservations.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## ⚖️ Tradeoffs & Architecture
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **Concurrency Correctness:** Correctness relies entirely on the Prisma/Postgres database transaction using `SELECT FOR UPDATE` (or its Prisma equivalent). This guarantees that exactly one transaction can modify the stock row at a time.
+- **Redis for Contention Reduction:** Redis is used as an initial distributed lock. While it doesn't guarantee absolute correctness on its own (due to potential network partitions or lock expiry issues), it acts as a fast gatekeeper. It massively reduces database contention and deadlocks by rejecting simultaneous requests before they hit the database, improving overall system throughput.
+- **Cron vs Dedicated Workers:** Vercel Cron is chosen over a dedicated worker queue (like Celery or BullMQ) because it fits natively within the Next.js/Vercel serverless ecosystem, requiring zero extra infrastructure. 
+- **Polling vs WebSockets:** The checkout UI uses simple client-side interval timers to handle expiry states instead of WebSockets to keep the system simple and stateless.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## 🧪 Testing Concurrency
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+A script is provided to test the concurrency model:
+```bash
+npx tsx scripts/testConcurrency.ts
+```
+This script sends 20 simultaneous requests for a single unit of stock. You will observe exactly 1 success (`201`) and 19 failures (`409`), proving the race-condition-free implementation.
